@@ -1284,6 +1284,7 @@
     <button class="btn btn-ghost btn-sm" id="btn-gcal-connect" onclick="gcalConnect()" title="Se connecter à Google">🔗 Connexion</button>
     <button class="btn btn-ghost btn-sm" id="btn-gcal-disconnect" onclick="gcalDisconnect()" style="display:none;" title="Se déconnecter">🔓</button>
     <button class="btn btn-sm" id="btn-gcal-sync" onclick="gcalSyncAll()" style="display:none;" title="Sync Google Calendar">📅</button>
+    <button class="btn btn-ghost btn-sm" onclick="openHomeSettingsModal()" title="Mon adresse de départ (pour calculer les temps de trajet)">🏠 Départ</button>
     <button class="btn btn-sm" onclick="exportJSON()" title="Télécharger une sauvegarde sur ton PC maintenant" style="background:linear-gradient(135deg,#0ea5e9,#22d3ee);">💾 Sauvegarder</button>
     <button class="btn btn-ghost btn-sm" id="btn-autobackup" onclick="toggleAutoBackup()" title="Sauvegarde automatique">⚪ Auto OFF</button>
     <button class="btn btn-ghost btn-sm" id="btn-backup-folder" onclick="changeBackupFolder()" style="display:none;" title="Choisir le dossier de sauvegarde">📁 Choisir dossier</button>
@@ -1299,8 +1300,9 @@
   <aside class="sidebar">
     <div class="view-tabs">
       <button class="view-tab active" id="tab-affaires" onclick="switchView('affaires')">📋 Affaires</button>
-      <button class="view-tab" id="tab-dashboard" onclick="switchView('dashboard')">📊 Vue d'ensemble</button>
+      <button class="view-tab" id="tab-dashboard" onclick="switchView('dashboard')">📊 Vue</button>
       <button class="view-tab" id="tab-planning" onclick="switchView('planning')">📅 Planning</button>
+      <button class="view-tab" id="tab-archives" onclick="switchView('archives')">✅ Archives</button>
     </div>
     <button class="new-btn" onclick="openAffaireModal()">＋ Nouvelle affaire</button>
     <div class="filter-zone">
@@ -1329,6 +1331,7 @@
     </div>
     <div id="planning-view" style="display:none;"></div>
     <div id="dashboard-view" style="display:none;"></div>
+    <div id="archives-view" style="display:none;"></div>
   </main>
 </div>
 
@@ -3163,11 +3166,25 @@ function updateCaFilter() {
 }
 
 function getFilteredAffaires() {
-  if (!caFilter) return affaires;
+  // Exclure les affaires terminées (elles vont dans l'onglet Archives)
+  let base = affaires.filter(a => getAffaireStatusClass(a.status) !== 'termine');
+  if (!caFilter) return base;
   if (caFilter === '__none__') {
-    return affaires.filter(a => !(a.ca || '').trim());
+    return base.filter(a => !(a.ca || '').trim());
   }
-  return affaires.filter(a => (a.ca || '').trim() === caFilter);
+  return base.filter(a => (a.ca || '').trim() === caFilter);
+}
+
+function getArchivedAffaires() {
+  // Les affaires terminées (archivées)
+  let base = affaires.filter(a => getAffaireStatusClass(a.status) === 'termine');
+  // Tri par date de fin décroissante (les plus récentes d'abord)
+  base.sort((a, b) => {
+    const da = a.endDate || a.startDate || '';
+    const db = b.endDate || b.startDate || '';
+    return db.localeCompare(da);
+  });
+  return base;
 }
 
 // Labels d'affichage pour les statuts d'affaires (3 statuts : Pas commencé, En cours, Terminé)
@@ -3229,9 +3246,16 @@ function getTypeIntervention(aff) {
 function renderSidebar() {
   populateCaFilter();
   const filtered = getFilteredAffaires();
+  const archived = getArchivedAffaires();
   const badge = document.getElementById('count-badge');
-  const total = affaires.length;
-  badge.textContent = caFilter ? `${filtered.length}/${total}` : total;
+  const active = affaires.filter(a => getAffaireStatusClass(a.status) !== 'termine').length;
+  badge.textContent = caFilter ? `${filtered.length}/${active}` : active;
+
+  // Badge sur l'onglet archives
+  const tabArchives = document.getElementById('tab-archives');
+  if (tabArchives) {
+    tabArchives.innerHTML = `✅ Archives${archived.length ? ` <span style="background:rgba(74,222,128,0.25);color:#4ade80;padding:1px 6px;border-radius:8px;font-size:9px;margin-left:3px;">${archived.length}</span>` : ''}`;
+  }
 
   const list = document.getElementById('affaire-list');
   if (!affaires.length) {
@@ -3263,6 +3287,15 @@ function renderSidebar() {
         </div>
         <div class="aff-automate"><span class="dot"></span>${escapeHtml(aff.brand || '—')}${aff.model ? ' · ' + escapeHtml(aff.model) : ''}</div>
         <div class="aff-loc">📍 ${escapeHtml(aff.address || '')}</div>
+        ${(() => {
+          const tt = getCachedTravelTime(aff);
+          if (tt) {
+            return `<div style="display:flex;align-items:center;gap:6px;font-size:10px;color:var(--palm);font-family:'JetBrains Mono';margin-bottom:8px;background:rgba(52,211,153,0.08);padding:3px 8px;border-radius:6px;width:fit-content;">🚗 ${formatTravelTime(tt.durationMin)} · ${tt.distanceKm} km</div>`;
+          } else if (aff.lat && aff.lng) {
+            return `<div style="font-size:10px;color:var(--text-faint);font-family:'JetBrains Mono';margin-bottom:8px;">🚗 calcul en cours…</div>`;
+          }
+          return '';
+        })()}
         <div class="progress-track"><div class="progress-fill" style="width:${prog}%"></div></div>
         <div class="aff-foot">
           <span class="progress-pct">${prog}%</span>
@@ -3352,8 +3385,25 @@ function renderDetail() {
     <div class="panel map-panel">
       <div class="panel-head">
         <h3>📍 Localisation du site</h3>
-        ${aff.lat && aff.lng ? `<a href="https://www.google.com/maps?q=${aff.lat},${aff.lng}" target="_blank" class="btn btn-ghost btn-sm" style="text-decoration:none;">Ouvrir Google Maps →</a>` : ''}
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          ${aff.lat && aff.lng ? `<a href="https://www.google.com/maps/dir/?api=1&origin=${homeLocation.lat},${homeLocation.lng}&destination=${aff.lat},${aff.lng}" target="_blank" class="btn btn-sm" style="text-decoration:none;">🚗 Itinéraire</a>` : ''}
+          ${aff.lat && aff.lng ? `<a href="https://www.google.com/maps?q=${aff.lat},${aff.lng}" target="_blank" class="btn btn-ghost btn-sm" style="text-decoration:none;">Google Maps →</a>` : ''}
+        </div>
       </div>
+      ${aff.lat && aff.lng ? (() => {
+        const tt = getCachedTravelTime(aff);
+        return `<div style="padding:12px 18px;background:rgba(52,211,153,0.06);border-bottom:1px solid rgba(34,211,238,0.08);display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
+          <div style="display:flex;align-items:center;gap:12px;font-size:13px;">
+            <div>🏠 <strong>${escapeHtml(homeLocation.name)}</strong></div>
+            <div style="color:var(--text-faint);">→</div>
+            <div>📍 Site</div>
+          </div>
+          <div style="font-family:'JetBrains Mono';font-size:13px;color:var(--palm);font-weight:600;">
+            ${tt ? `🚗 ${formatTravelTime(tt.durationMin)} · ${tt.distanceKm} km` : '⏳ calcul en cours…'}
+          </div>
+          <button class="btn btn-ghost btn-sm" onclick="openHomeSettingsModal()" title="Changer mon adresse de départ">⚙ Modifier départ</button>
+        </div>` ;
+      })() : ''}
       <div class="panel-body" style="padding:0;">
         <div id="map"></div>
       </div>
@@ -3955,11 +4005,14 @@ function switchView(view) {
   document.getElementById('tab-affaires').classList.toggle('active', view === 'affaires');
   document.getElementById('tab-dashboard').classList.toggle('active', view === 'dashboard');
   document.getElementById('tab-planning').classList.toggle('active', view === 'planning');
+  document.getElementById('tab-archives').classList.toggle('active', view === 'archives');
   document.getElementById('detail-view').style.display = view === 'affaires' ? 'block' : 'none';
   document.getElementById('dashboard-view').style.display = view === 'dashboard' ? 'block' : 'none';
   document.getElementById('planning-view').style.display = view === 'planning' ? 'block' : 'none';
+  document.getElementById('archives-view').style.display = view === 'archives' ? 'block' : 'none';
   if (view === 'planning') renderPlanning();
   if (view === 'dashboard') renderDashboard();
+  if (view === 'archives') renderArchives();
 }
 
 let googleEvents = []; // Cache des événements Google
@@ -4100,6 +4153,301 @@ async function fetchGoogleEvents() {
     googleEventsLoading = false;
     toast('Erreur lors de la récupération du planning Google', 'error');
   }
+}
+
+// ============ TEMPS DE TRAJET DEPUIS DOMICILE ============
+// Adresse de départ par défaut : Courgivaux (51210, Marne)
+let homeLocation = { name: 'Courgivaux', lat: 48.712397, lng: 3.487985 };
+let travelTimeCache = {}; // { affaireId: { distanceKm, durationMin, fetchedAt, homeLat, homeLng } }
+
+function loadHomeLocation() {
+  try {
+    const raw = localStorage.getItem('autorem-home');
+    if (raw) {
+      const h = JSON.parse(raw);
+      if (h.lat && h.lng) {
+        // Migration : si l'ancienne valeur Courgivaux (48.7367, 3.4931) était sauvegardée,
+        // on la met à jour avec les nouvelles coordonnées précises
+        if (h.name === 'Courgivaux' && Math.abs(h.lat - 48.7367) < 0.001 && Math.abs(h.lng - 3.4931) < 0.001) {
+          homeLocation = { name: 'Courgivaux', lat: 48.712397, lng: 3.487985 };
+          saveHomeLocation();
+          // Invalider le cache des trajets
+          travelTimeCache = {};
+          try { localStorage.removeItem('autorem-travel-cache'); } catch(e) {}
+          return;
+        }
+        homeLocation = h;
+      }
+    }
+  } catch(e) {}
+  try {
+    const raw = localStorage.getItem('autorem-travel-cache');
+    if (raw) travelTimeCache = JSON.parse(raw);
+  } catch(e) { travelTimeCache = {}; }
+}
+
+function saveHomeLocation() {
+  try { localStorage.setItem('autorem-home', JSON.stringify(homeLocation)); } catch(e) {}
+}
+
+function saveTravelCache() {
+  try { localStorage.setItem('autorem-travel-cache', JSON.stringify(travelTimeCache)); } catch(e) {}
+}
+
+// Appel OSRM pour calculer le temps de trajet en voiture
+async function computeTravelTime(lat, lng) {
+  if (!homeLocation.lat || !homeLocation.lng || !lat || !lng) return null;
+  try {
+    const url = `https://router.project-osrm.org/route/v1/driving/${homeLocation.lng},${homeLocation.lat};${lng},${lat}?overview=false`;
+    const r = await fetch(url);
+    if (!r.ok) return null;
+    const data = await r.json();
+    if (data.code !== 'Ok' || !data.routes || !data.routes.length) return null;
+    const route = data.routes[0];
+    return {
+      distanceKm: Math.round(route.distance / 1000),
+      durationMin: Math.round(route.duration / 60),
+    };
+  } catch(e) {
+    console.warn('OSRM error:', e);
+    return null;
+  }
+}
+
+// Récupérer le temps de trajet (depuis cache ou API), 24h de validité du cache
+async function getTravelTime(aff) {
+  if (!aff.lat || !aff.lng) return null;
+  const cached = travelTimeCache[aff.id];
+  if (cached && (Date.now() - cached.fetchedAt < 24 * 60 * 60 * 1000)
+      && cached.homeLat === homeLocation.lat && cached.homeLng === homeLocation.lng) {
+    return cached;
+  }
+  const result = await computeTravelTime(aff.lat, aff.lng);
+  if (result) {
+    travelTimeCache[aff.id] = {
+      ...result,
+      fetchedAt: Date.now(),
+      homeLat: homeLocation.lat,
+      homeLng: homeLocation.lng,
+    };
+    saveTravelCache();
+  }
+  return result;
+}
+
+// Récupérer le temps de trajet depuis le cache uniquement (synchrone, pour le rendu)
+function getCachedTravelTime(aff) {
+  if (!aff || !aff.id) return null;
+  const cached = travelTimeCache[aff.id];
+  if (cached && cached.homeLat === homeLocation.lat && cached.homeLng === homeLocation.lng) {
+    return cached;
+  }
+  return null;
+}
+
+// Formate un temps de trajet en texte court (ex: "1h25" ou "45 min")
+function formatTravelTime(mins) {
+  if (mins < 60) return `${mins} min`;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return m === 0 ? `${h}h` : `${h}h${String(m).padStart(2, '0')}`;
+}
+
+// Précharger tous les temps de trajet en arrière-plan (asynchrone)
+async function preloadTravelTimes() {
+  for (const aff of affaires) {
+    if (aff.lat && aff.lng) {
+      const cached = travelTimeCache[aff.id];
+      if (cached && (Date.now() - cached.fetchedAt < 24 * 60 * 60 * 1000)
+          && cached.homeLat === homeLocation.lat && cached.homeLng === homeLocation.lng) {
+        continue;
+      }
+      await getTravelTime(aff);
+      await new Promise(r => setTimeout(r, 350)); // éviter de spammer l'API OSRM publique
+      if (currentView === 'affaires') renderSidebar();
+    }
+  }
+}
+
+function openHomeSettingsModal() {
+  const modal = document.createElement('div');
+  modal.className = 'modal-overlay open';
+  modal.innerHTML = `
+    <div class="modal" style="max-width:520px;">
+      <div class="modal-head">
+        <h3>🏠 Mon adresse de départ</h3>
+        <button class="modal-close" onclick="this.closest('.modal-overlay').remove()">✕</button>
+      </div>
+      <div class="modal-body">
+        <p style="font-size:13px;color:var(--text-dim);margin-bottom:14px;">
+          Cette adresse sert à calculer le <strong>temps de trajet en voiture</strong> vers chaque chantier.
+        </p>
+        <div class="form-group">
+          <label class="form-label">Lieu actuel</label>
+          <div style="background:rgba(52,211,153,0.08);border:1px solid rgba(52,211,153,0.25);border-radius:10px;padding:12px;font-size:13px;">
+            🏠 <strong>${escapeHtml(homeLocation.name)}</strong><br>
+            <span style="font-family:'JetBrains Mono';font-size:11px;color:var(--text-faint);">${homeLocation.lat.toFixed(6)}, ${homeLocation.lng.toFixed(6)}</span>
+          </div>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Chercher une nouvelle adresse</label>
+          <input type="text" class="input" id="home-search-input" placeholder="Ex: 10 rue de la Paix, Courgivaux..." oninput="searchHomeAddress()" autocomplete="off">
+          <div id="home-search-results" style="margin-top:8px;max-height:260px;overflow-y:auto;"></div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" onclick="this.closest('.modal-overlay').remove()">Fermer</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(modal);
+  setTimeout(() => document.getElementById('home-search-input').focus(), 100);
+}
+
+let homeSearchTimeout;
+function searchHomeAddress() {
+  clearTimeout(homeSearchTimeout);
+  const input = document.getElementById('home-search-input');
+  if (!input) return;
+  const q = input.value.trim();
+  if (q.length < 3) {
+    document.getElementById('home-search-results').innerHTML = '';
+    return;
+  }
+  homeSearchTimeout = setTimeout(async () => {
+    try {
+      const r = await fetch(`https://api-adresse.data.gouv.fr/search/?q=${encodeURIComponent(q)}&limit=5`);
+      const data = await r.json();
+      if (!data.features || !data.features.length) {
+        document.getElementById('home-search-results').innerHTML = '<div style="color:var(--text-faint);font-size:12px;padding:8px;">Aucun résultat</div>';
+        return;
+      }
+      document.getElementById('home-search-results').innerHTML = data.features.map(f => {
+        const p = f.properties;
+        const c = f.geometry.coordinates;
+        const safeLabel = p.label.replace(/'/g, "\\'").replace(/"/g, '&quot;');
+        return `
+          <div onmousedown="selectHomeLocation('${safeLabel}', ${c[1]}, ${c[0]})"
+               style="padding:10px 12px;background:rgba(8,47,73,0.4);border:1px solid rgba(34,211,238,0.1);border-radius:8px;margin-bottom:6px;cursor:pointer;transition:all 0.15s;"
+               onmouseover="this.style.borderColor='var(--lagoon)';this.style.background='rgba(34,211,238,0.08)';"
+               onmouseout="this.style.borderColor='rgba(34,211,238,0.1)';this.style.background='rgba(8,47,73,0.4)';">
+            <div style="font-size:13px;">📍 ${escapeHtml(p.label)}</div>
+          </div>
+        `;
+      }).join('');
+    } catch(e) {
+      document.getElementById('home-search-results').innerHTML = '<div style="color:var(--danger);font-size:12px;padding:8px;">Erreur de recherche</div>';
+    }
+  }, 400);
+}
+
+function selectHomeLocation(name, lat, lng) {
+  homeLocation = { name, lat, lng };
+  saveHomeLocation();
+  // Invalider le cache des temps de trajet (home a changé)
+  travelTimeCache = {};
+  saveTravelCache();
+  document.querySelectorAll('.modal-overlay.open').forEach(m => {
+    if (m.querySelector('#home-search-input')) m.remove();
+  });
+  toast(`✓ Adresse de départ : ${name}`, 'success');
+  preloadTravelTimes();
+  renderSidebar();
+  renderDetail();
+}
+
+// ============ VUE ARCHIVES ============
+function renderArchives() {
+  const container = document.getElementById('archives-view');
+  const archived = getArchivedAffaires();
+
+  if (!archived.length) {
+    container.innerHTML = `
+      <div class="empty-state">
+        <svg width="80" height="80" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2">
+          <path d="M20 7H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2z"/>
+          <path d="M16 3a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v4h8V3z"/>
+          <path d="M9 14l2 2 4-4"/>
+        </svg>
+        <h2 style="font-size:22px;font-weight:600;margin-bottom:8px;">Aucune affaire archivée</h2>
+        <p style="font-size:13px;">Les affaires passent automatiquement ici quand tu passes leur statut à <strong>Terminé</strong>.</p>
+      </div>
+    `;
+    return;
+  }
+
+  const totalTasks = archived.reduce((sum, a) => sum + (a.chapters || []).reduce((s, c) => s + (c.tasks || []).length, 0), 0);
+  const byYear = {};
+  archived.forEach(a => {
+    const date = a.endDate || a.startDate;
+    const year = date ? new Date(date).getFullYear() : 'Sans date';
+    byYear[year] = (byYear[year] || 0) + 1;
+  });
+
+  container.innerHTML = `
+    <div class="dashboard-title">✅ Affaires terminées</div>
+    <div class="dashboard-subtitle">📦 ${archived.length} affaire${archived.length > 1 ? 's' : ''} archivée${archived.length > 1 ? 's' : ''} · ${totalTasks} tâche${totalTasks > 1 ? 's' : ''} accomplies</div>
+
+    <div class="stats-grid">
+      <div class="stat-card success">
+        <div class="stat-label">Total archivées</div>
+        <div class="stat-value">${archived.length}</div>
+        <div class="stat-sub">${totalTasks} tâches terminées</div>
+      </div>
+      ${Object.entries(byYear).sort((a,b) => b[0].toString().localeCompare(a[0].toString())).slice(0, 3).map(([year, count]) => `
+        <div class="stat-card">
+          <div class="stat-label">Année ${year}</div>
+          <div class="stat-value">${count}</div>
+          <div class="stat-sub">affaire${count > 1 ? 's' : ''}</div>
+        </div>
+      `).join('')}
+    </div>
+
+    <div class="dashboard-section">
+      <div class="dashboard-section-title">📋 Liste des affaires archivées</div>
+      <div class="top-affaires-list">
+        ${archived.map(a => {
+          const totalT = (a.chapters || []).reduce((s, c) => s + (c.tasks || []).length, 0);
+          const endDate = a.endDate ? new Date(a.endDate).toLocaleDateString('fr-FR') : '—';
+          return `
+            <div class="top-affaire-row" onclick="goToArchivedAffaire(${a.id})">
+              <div style="width:40px;height:40px;background:rgba(74,222,128,0.15);border:1px solid rgba(74,222,128,0.3);border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:18px;flex-shrink:0;">✅</div>
+              <div class="top-affaire-info">
+                <div class="top-affaire-name">${escapeHtml(a.name)}</div>
+                <div class="top-affaire-meta">
+                  ${a.ref ? escapeHtml(a.ref) + ' · ' : ''}${a.ca ? '👤 ' + escapeHtml(a.ca) + ' · ' : ''}${a.brand ? '⚙ ' + escapeHtml(a.brand) + (a.model ? ' ' + escapeHtml(a.model) : '') : ''}
+                </div>
+                ${a.address ? `<div style="font-size:10px;color:var(--text-faint);margin-top:3px;">📍 ${escapeHtml(a.address)}</div>` : ''}
+              </div>
+              <div style="text-align:right;">
+                <div style="font-family:'JetBrains Mono';font-size:11px;color:var(--success);">Livrée ${endDate}</div>
+                <div style="font-family:'JetBrains Mono';font-size:10px;color:var(--text-faint);margin-top:3px;">${totalT} tâche${totalT > 1 ? 's' : ''}</div>
+                <button class="btn btn-ghost btn-sm" onclick="event.stopPropagation(); reactivateAffaire(${a.id});" style="margin-top:6px;padding:4px 10px;font-size:10px;" title="Remettre en cours">🔄 Réactiver</button>
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    </div>
+  `;
+}
+
+function goToArchivedAffaire(id) {
+  activeId = id;
+  switchView('affaires');
+  renderSidebar();
+  renderDetail();
+}
+
+function reactivateAffaire(id) {
+  if (!confirm('Remettre cette affaire dans la liste active (statut "En cours") ?')) return;
+  const aff = affaires.find(a => a.id === id);
+  if (!aff) return;
+  aff.status = 'en-cours';
+  saveData();
+  renderSidebar();
+  renderArchives();
+  toast('✓ Affaire remise en cours', 'success');
 }
 
 // ============ DASHBOARD ============
@@ -5328,6 +5676,7 @@ function download(content, filename, type) {
   loadData();
   loadChargesAffaire();
   loadCustomModels();
+  loadHomeLocation();
   loadGcalSettings();
   if (activeId && !expandedChapters[activeId]) {
     expandedChapters[activeId] = new Set();
@@ -5367,6 +5716,9 @@ function download(content, filename, type) {
   } else {
     updateGcalUI(false);
   }
+
+  // Précharger en arrière-plan les temps de trajet depuis le domicile
+  setTimeout(() => preloadTravelTimes(), 2000);
 })();
 </script>
 
